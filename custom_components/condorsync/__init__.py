@@ -34,6 +34,29 @@ _LOGGER = logging.getLogger(__name__)
 PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.BINARY_SENSOR]
 
 
+## @brief Devices whose detail and sensor values are fetched at the same time; CondorSync serves every request from
+#         InfluxDB, so fewer parallel requests keep it fast for everybody (REQ-SERVER-PERF-001.7).
+MAX_PARALLEL_DETAIL_REQUESTS = 4
+
+
+def can_reuse_device_data(device: dict[str, Any], previous: dict[str, Any] | None) -> bool:
+    """!
+    @brief Whether the data of the last poll can be kept: the device is offline and has not been seen since.
+    @details An offline device sends no new values, so asking CondorSync every minute for its detail and latest sensor
+             values only adds load. Online devices are always fetched.
+    @param device Entry of the device list of this poll.
+    @param previous Data of the device from the last poll, or None.
+    @return True if detail and sensors need not be fetched again.
+    @note Relates to REQ-SERVER-PERF-001.7 (CondorSync), REQ-HA-SYNC-001
+    """
+    if not previous:
+        return False
+    if device.get("is_online") in (True, 1, "1", "true", "True"):
+        return False
+    last_seen = device.get("last_seen")
+    return last_seen is not None and last_seen == previous.get("last_seen") and "sensors" in previous
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """!
     @brief Set up CondorSync from a config entry.
@@ -167,11 +190,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             return {}
 
         result: dict[str, Any] = {}
-        semaphore = asyncio.Semaphore(10)
+        semaphore = asyncio.Semaphore(MAX_PARALLEL_DETAIL_REQUESTS)
 
         async def fetch_detail(device: dict[str, Any]) -> None:
             uid = device.get("unique_id") or device.get("uniqueId") or device.get("id") or device.get("device_id")
             if not uid:
+                return
+
+            previous = coordinator.data.get(uid) if coordinator is not None and coordinator.data else None
+            if can_reuse_device_data(device, previous):
+                # Offline and nothing new since the last poll: no detail and sensor requests (REQ-SERVER-PERF-001.7)
+                merged = dict(previous)
+                merged.update(device)
+                result[uid] = merged
                 return
 
             async with semaphore:

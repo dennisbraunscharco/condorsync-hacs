@@ -469,3 +469,29 @@ class TestProblemBinarySensor(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
+
+
+class TestPollLoad(unittest.TestCase):
+    """!@brief Unchanged offline devices are not fetched again every minute (REQ-SERVER-PERF-001.7 of CondorSync)."""
+
+    def setUp(self):
+        try:
+            from custom_components.condorsync import can_reuse_device_data, MAX_PARALLEL_DETAIL_REQUESTS
+        except Exception as err:  # Home Assistant modules missing in this environment
+            self.skipTest(f"integration module not importable: {err}")
+        self.reuse = can_reuse_device_data
+        self.parallel = MAX_PARALLEL_DETAIL_REQUESTS
+
+    def test_offline_device_seen_at_the_same_time_is_reused(self):
+        prev = {"last_seen": "2026-12-02T03:40:54", "sensors": {"press": {"value": 1.0}}}
+        self.assertTrue(self.reuse({"is_online": False, "last_seen": "2026-12-02T03:40:54"}, prev))
+
+    def test_online_new_or_first_poll_is_fetched(self):
+        prev = {"last_seen": "2026-12-02T03:40:54", "sensors": {}}
+        self.assertFalse(self.reuse({"is_online": True, "last_seen": "2026-12-02T03:40:54"}, prev))
+        self.assertFalse(self.reuse({"is_online": 0, "last_seen": "2026-12-02T09:00:00"}, prev))
+        self.assertFalse(self.reuse({"is_online": 0, "last_seen": "2026-12-02T03:40:54"}, None))
+        self.assertFalse(self.reuse({"is_online": 0, "last_seen": None}, {"last_seen": None, "sensors": {}}))
+
+    def test_fewer_parallel_requests(self):
+        self.assertLessEqual(self.parallel, 4)
